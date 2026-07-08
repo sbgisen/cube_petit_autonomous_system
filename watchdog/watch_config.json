@@ -1,0 +1,58 @@
+{
+  "_comment": "起動・生存監視の定義(リポジトリのデフォルト。初回起動時にデータディレクトリへコピーされ、以後はそちらを編集する)。{ns} は PETIT_ROBOT_NS(既定 cube_petit_orange)に置換。'/'始まりは完全一致、それ以外は部分一致。restart_command はシェルで実行される(null なら再起動しない)",
+  "interval_sec": 60,
+  "system_grace_sec": 120,
+  "restart_cooldown_sec": 600,
+  "groups": [
+    {
+      "name": "カメラ(RealSense)",
+      "_comment": "AIカメラとのUSB帯域の取り合いで起動に失敗しやすい(今回の主目的)",
+      "nodes": ["/{ns}/camera/camera"],
+      "topics": ["/{ns}/camera/camera/color/image_raw"],
+      "grace_sec": 90,
+      "restart_command": null,
+      "enabled": true
+    },
+    {
+      "name": "LiDAR",
+      "nodes": ["/{ns}/ldlidar_publisher_ld06"],
+      "topics": ["/{ns}/scan"],
+      "grace_sec": 60,
+      "restart_command": null,
+      "enabled": true
+    },
+    {
+      "name": "台車(制御)",
+      "nodes": ["/{ns}/robot_state_publisher", "/{ns}/controller_manager"],
+      "topics": ["/{ns}/diff_drive_controller/odom"],
+      "grace_sec": 60,
+      "restart_command": null,
+      "enabled": true
+    },
+    {
+      "name": "おしゃべり(TTS)",
+      "nodes": ["/{ns}/speech_action_server", "/{ns}/text_to_jtalk"],
+      "topics": [],
+      "grace_sec": 60,
+      "restart_command": null,
+      "enabled": true
+    },
+    {
+      "name": "聞き取り(マイク)",
+      "nodes": ["/{ns}/speech_to_text", "/{ns}/hotword_detector"],
+      "topics": [],
+      "grace_sec": 60,
+      "restart_command": null,
+      "enabled": true
+    },
+    {
+      "name": "ナビゲーション",
+      "_comment": "ナビは常時起動ではないのでデフォルト無効。使うとき enabled: true にする",
+      "nodes": ["/{ns}/emcl"],
+      "topics": [],
+      "grace_sec": 120,
+      "restart_command": null,
+      "enabled": false
+    }
+  ]
+}
