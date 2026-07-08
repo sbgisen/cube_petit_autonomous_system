@@ -10,7 +10,7 @@
 ## アーキテクチャ(3層)
 
 ```
-[熟考層] claude -p(cronで20分毎に起動、数分で終了)   ← このリポジトリ。ここだけトークン消費
+[熟考層] claude -p またはローカルLLM(cronで20分毎)    ← このリポジトリ。ここだけトークン消費
    ↑ SOUL.md + 欲求(desires.json) + 日記ダイジェスト
    ↓ 閉じた行動メニュー(MCPツール)から選択するだけ
 [習慣層] 行動実行(ROS: ナビ・発話)                    ← 既存のcube_petitスタック。0トークン
@@ -24,10 +24,13 @@ Nav2 / web_interface API)に委譲する。
 
 | ファイル | 役割 |
 |---|---|
-| `autonomous_tick.sh` | cronから呼ばれる本体。プロンプトを組み立てて `claude -p` を実行 |
+| `autonomous_tick.sh` | cronから呼ばれる本体。プロンプトを組み立ててバックエンド(`claude -p` またはローカルLLM)を実行 |
 | `desire/desire_engine.py` | 欲求エンジン(標準ライブラリのみ)。時間経過drift+lazy decay |
 | `sensor_bridge/sensor_bridge_node.py` | センサーブリッジ(Phase 1)。ROSトピック→sensors.json+イベント起動 |
-| `ros_mcp/server.py` | ロボット制御MCPサーバー(閉じた行動メニュー) |
+| `ros_mcp/tools_impl.py` | 行動メニューの実装本体(MCP非依存の素のPython関数+OpenAI互換ツールスキーマ) |
+| `ros_mcp/server.py` | ロボット制御MCPサーバー(Claude用の薄いラッパー。実装はtools_impl) |
+| `runner/build_prompt.py` | プロンプト組み立て(SOUL+欲求+日記+ハードルール)。**バックエンド共通** |
+| `runner/openai_runner.py` | OpenAI互換エンドポイント(Ollama等)用のツール呼び出しループ(標準ライブラリのみ) |
 | `config/desire_config.json` | 欲求定義のデフォルト(初回起動時にデータディレクトリへコピー) |
 | `diary_web/server.py` | 日記閲覧Webページ「オレンジプチのにっき」(標準ライブラリのみ) |
 | `SOUL.md.example` | 性格の初期ドラフト(初回起動時にコピー。**ありさんが育てる**) |
@@ -39,7 +42,7 @@ Nav2 / web_interface API)に委譲する。
 
 ```
 autonomous_on        ← 有効化フラグ(存在すれば動く。デフォルトは無し=無効)
-settings.json        ← アクティブ時間帯(デフォルト 09:00-21:00)
+settings.json        ← アクティブ時間帯(デフォルト 09:00-21:00)+頭脳バックエンド設定
 SOUL.md              ← 性格(exampleからコピーされる。自由に編集してよい)
 desire_config.json   ← 欲求定義(リポジトリのデフォルトからコピーされる)
 desires.json         ← 欲求の現在値(エンジンが管理)
@@ -73,6 +76,47 @@ rm    ~/petit_claude/orange_petit/autonomous_on   # 無効化(即時。次のtic
 ```
 
 **デフォルトは無効**。フラグがなければtickは静かに終了する(exit 0)。
+
+## 頭脳のバックエンド(Claude / ローカルLLM)
+
+熟考層のLLMは差し替え可能(Phase 0.5)。`~/petit_claude/orange_petit/settings.json` の
+`backend` で切り替える。
+
+| backend | 実行方式 | 用途 |
+|---|---|---|
+| `claude`(デフォルト・**推奨**) | `claude -p --model haiku` + MCPサーバー | 性格表現が安定。サブスク枠で動く |
+| `openai_compat` | `runner/openai_runner.py` がOpenAI互換APIをツールループで叩く | Ollama等のローカルLLM。省トークン・オフライン |
+
+設定例(Ollamaの場合):
+
+```json
+{
+  "active_hours": {"start": "09:00", "end": "21:00"},
+  "backend": "openai_compat",
+  "openai_compat": {
+    "base_url": "http://localhost:11434/v1",
+    "model": "qwen3:8b",
+    "api_key": "ollama"
+  }
+}
+```
+
+- `backend` が未指定・不明な値のときは **claude にフォールバック**(ログに警告)
+- 依存追加なし: openai_runnerは標準ライブラリ(urllib)のみ。openaiパッケージは入れていない
+- 切り替えの確認: `./autonomous_tick.sh --dry-run` が `backend: ...` と組み立て済み
+  プロンプトを表示する
+
+**人格の同一性(personality parity)**: SOUL.md・欲求・日記ダイジェスト・ハードルールの
+プロンプトは `runner/build_prompt.py` で組み立てて両バックエンドで共有し、行動メニューの
+実装も `ros_mcp/tools_impl.py` を共有する(MCPサーバーもOpenAI互換ループも同じ関数を呼ぶ)。
+つまり頭脳が変わっても「同じ性格・同じ記憶・同じ体」。
+
+安全設計も同等: openai_compatでもツールはtools_implの閉じたメニューのみで、
+ツール呼び出しは**最大15回**でハードキャップ(暴走防止)。
+
+**注意**: openai_compatパスはテスト(偽のモデル応答+ローカルスタブサーバー)で検証済みだが、
+**実物のローカルLLM(Ollama等)ではまだ動かしていない**。初回はモデルのtool calling対応
+(例: qwen3, llama3.1 など)を確認しつつ `--dry-run` → 手動tickで様子を見ること。
 
 ## 欲求エンジン
 
