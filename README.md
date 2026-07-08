@@ -28,6 +28,7 @@ Nav2 / web_interface API)に委譲する。
 | `desire/desire_engine.py` | 欲求エンジン(標準ライブラリのみ)。時間経過drift+lazy decay |
 | `ros_mcp/server.py` | ロボット制御MCPサーバー(閉じた行動メニュー) |
 | `config/desire_config.json` | 欲求定義のデフォルト(初回起動時にデータディレクトリへコピー) |
+| `diary_web/server.py` | 日記閲覧Webページ「オレンジプチのにっき」(標準ライブラリのみ) |
 | `SOUL.md.example` | 性格の初期ドラフト(初回起動時にコピー。**ありさんが育てる**) |
 | `.mcp.json` | claudeにros_mcpサーバーを登録する設定 |
 
@@ -88,6 +89,8 @@ python3 desire/desire_engine.py on-action say      # 行動効果を適用
 
 ```bash
 uv run --no-project --with pytest -- python -m pytest test -v
+# ROS環境をsource済みのシェルではPYTHONPATH経由でROSのpytestプラグインが
+# 読み込まれて失敗するので: env -u PYTHONPATH uv run --no-project --with pytest -- python -m pytest test -v
 ```
 
 ## MCPツール(閉じた行動メニュー)
@@ -103,6 +106,42 @@ uv run --no-project --with pytest -- python -m pytest test -v
 
 すべてタイムアウト保護つき。ロボット(TTS・ナビ・web API)が動いていなければ
 フレンドリーなエラー文字列を返すだけで、tick自体は失敗しない。
+
+## 日記Webページ(diary_web)
+
+オレンジプチの日記(`~/petit_claude/orange_petit/diary/YYYY-MM-DD.md`)を
+日記帳らしい見た目でLANに公開する。標準ライブラリのみ(venv不要)。
+
+```bash
+python3 diary_web/server.py            # 0.0.0.0:8807 で起動
+python3 diary_web/server.py --port 8888
+```
+
+スマホから **http://\<ロボットのIP\>:8807/** で閲覧できる。新しい日付・新しい
+書き込みが上。desires.json があれば「いまの気持ち」メーターも表示する
+(なければ日記だけ)。45秒ごとに自動更新。
+
+常駐させたいときの例(どちらもありさんが手で入れる):
+
+```bash
+# 手軽に
+nohup python3 diary_web/server.py >/dev/null 2>&1 &
+```
+
+```ini
+# ~/.config/systemd/user/petit-diary-web.service
+[Unit]
+Description=Orange Petit diary web
+
+[Service]
+ExecStart=/usr/bin/python3 /home/cube-petit/work/worktrees/cube_petit_autonomous_system/diary_web/server.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+(`systemctl --user enable --now petit-diary-web` で有効化)
 
 ## 安全設計
 
