@@ -99,6 +99,7 @@ $DIARY
 - まず get_state で状況を確認してから行動を選ぶ
 - 行動(say / move_to / satisfy_desire)は合計2つまで。少ないのは構わない
 - 最後に必ず write_diary で一行だけ日記を書く(何をしたか・なぜか)。書いたら即終了
+- 日記は日本語で書き、同じ内容の英語版を text_en に渡す(一人称の自然な英文。直訳しない)
 - get_state でロボットが動いていない(robot_running: false)なら、行動せず日記だけ書く
 - say は60文字以内の短い日本語
 - move_to は list_places に出た場所だけ。移動の完了は待たなくてよい

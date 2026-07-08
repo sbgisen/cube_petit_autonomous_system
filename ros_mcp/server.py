@@ -17,8 +17,10 @@ from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_DIR / "desire"))
+sys.path.insert(0, str(REPO_DIR / "ros_mcp"))
 
 from desire_engine import DesireEngine, default_data_dir  # noqa: E402
+from diary import append_diary_entry  # noqa: E402
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
@@ -161,18 +163,17 @@ def move_to(place: str) -> str:
 
 
 @mcp.tool()
-def write_diary(text: str) -> str:
-    """今日の日記に1行追記する。毎回のセッションの最後に必ず呼ぶこと。"""
+def write_diary(text: str, text_en: str = "") -> str:
+    """今日の日記に1行追記する。毎回のセッションの最後に必ず呼ぶこと。
+    text: 日本語の日記(必須)。text_en: 同じ内容の自然な英語版(任意、推奨)。"""
     text = text.strip().replace("\n", " ")
     if not text:
         return "エラー: textが空です"
-    diary_dir = DATA_DIR / "diary"
-    diary_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
-    path = diary_dir / f"{now:%Y-%m-%d}.md"
-    with path.open("a", encoding="utf-8") as f:
-        f.write(f"- {now:%H:%M} {text}\n")
-    return f"日記に書きました: {text}"
+    append_diary_entry(DATA_DIR, text, now, subdir="diary")
+    wrote_en = bool(append_diary_entry(DATA_DIR, text_en, now, subdir="diary_en"))
+    suffix = "(英語版も書きました)" if wrote_en else ""
+    return f"日記に書きました: {text}{suffix}"
 
 
 @mcp.tool()

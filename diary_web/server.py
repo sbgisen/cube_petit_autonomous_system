@@ -10,7 +10,8 @@
 - 依存なし(http.server / html / json / pathlib)。venvも不要
 - 日付の新しい順・1日の中でも新しい順に表示
 - desires.json があれば、いまの気持ち(欲求)をメーターで表示
-- 45秒ごとにJSで再取得して自動更新
+- 45秒ごとにJSで再取得して自動更新(選択中の言語を保つ)
+- ?lang=en で英語版(diary_en/)。英語版がない日は日本語日記で代替表示
 """
 from __future__ import annotations
 
@@ -19,11 +20,15 @@ import html
 import json
 import os
 import re
+import urllib.parse
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 WEEKDAYS_JA = ["月", "火", "水", "木", "金", "土", "日"]
+WEEKDAYS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July",
+             "August", "September", "October", "November", "December"]
 LINE_RE = re.compile(r"^- (\d{1,2}:\d{2}) (.*)$")
 DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
@@ -76,6 +81,21 @@ def load_diary(diary_dir: Path) -> list[tuple[str, list[tuple[str | None, str]]]
     return days
 
 
+def merge_days_en(en_days: list[tuple[str, list[tuple[str | None, str]]]],
+                  ja_days: list[tuple[str, list[tuple[str | None, str]]]],
+                  ) -> tuple[list[tuple[str, list[tuple[str | None, str]]]], set[str]]:
+    """英語版ビュー用に日記をマージする。
+
+    英語版がある日付は英語版を使い、ない日付は日本語版で補完する。
+    (マージ済みの日リスト(新しい順), 日本語で代替した日付の集合) を返す。
+    """
+    en_dates = {d for d, _ in en_days}
+    fallback_dates = {d for d, _ in ja_days if d not in en_dates}
+    merged = list(en_days) + [(d, e) for d, e in ja_days if d in fallback_dates]
+    merged.sort(key=lambda day: day[0], reverse=True)
+    return merged, fallback_dates
+
+
 def load_desires(data_dir: Path) -> dict[str, float] | None:
     """desires.json の現在値を読む。なければ・壊れていれば None。"""
     try:
@@ -87,7 +107,7 @@ def load_desires(data_dir: Path) -> dict[str, float] | None:
 
 # --- 描画(純関数) ---
 
-def format_date_ja(date_str: str) -> str:
+def format_date(date_str: str, lang: str = "ja") -> str:
     m = DATE_RE.match(date_str)
     if not m:
         return html.escape(date_str)
@@ -95,10 +115,12 @@ def format_date_ja(date_str: str) -> str:
         d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except ValueError:
         return html.escape(date_str)
+    if lang == "en":
+        return f"{MONTHS_EN[d.month - 1]} {d.day}, {d.year} ({WEEKDAYS_EN[d.weekday()]})"
     return f"{d.year}年{d.month}月{d.day}日({WEEKDAYS_JA[d.weekday()]})"
 
 
-def render_desires(desires: dict[str, float] | None) -> str:
+def render_desires(desires: dict[str, float] | None, lang: str = "ja") -> str:
     if not desires:
         return ""
     bars = []
@@ -112,12 +134,18 @@ def render_desires(desires: dict[str, float] | None) -> str:
             '</span>'
             f'<span class="desire-value">{pct}</span>'
             '</div>')
-    return ('<section class="desires" aria-label="いまの気持ち">'
-            '<h2>いまの気持ち</h2>' + "".join(bars) + '</section>')
+    heading = "How I feel now" if lang == "en" else "いまの気持ち"
+    return (f'<section class="desires" aria-label="{heading}">'
+            f'<h2>{heading}</h2>' + "".join(bars) + '</section>')
 
 
-def render_entries(days: list[tuple[str, list[tuple[str | None, str]]]]) -> str:
+def render_entries(days: list[tuple[str, list[tuple[str | None, str]]]],
+                   lang: str = "ja",
+                   fallback_dates: set[str] | frozenset[str] = frozenset()) -> str:
     if not days:
+        if lang == "en":
+            return ('<p class="empty">No diary entries yet.<br>'
+                    'Orange Petit will start writing when it wakes up</p>')
         return ('<p class="empty">まだ日記がありません。<br>'
                 'オレンジプチが起きたら書きはじめます</p>')
     parts = []
@@ -128,17 +156,20 @@ def render_entries(days: list[tuple[str, list[tuple[str | None, str]]]]) -> str:
                          if time_str else "")
             cards.append(f'<article class="entry">{time_html}'
                          f'<p class="entry-text">{html.escape(text)}</p></article>')
+        note = ('<p class="fallback-note">Japanese only for this day '
+                '(no English version yet)</p>'
+                if lang == "en" and date_str in fallback_dates else "")
         parts.append(f'<section class="day"><h2 class="day-date">'
-                     f'{format_date_ja(date_str)}</h2>{"".join(cards)}</section>')
+                     f'{format_date(date_str, lang)}</h2>{note}{"".join(cards)}</section>')
     return "".join(parts)
 
 
 PAGE_TEMPLATE = """<!DOCTYPE html>
-<html lang="ja">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>オレンジプチのにっき</title>
+<title>{title}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -215,6 +246,19 @@ h1 {{ font-size: 1.5rem; font-weight: 700; color: var(--orange-deep); }}
   margin-bottom: 0.25rem;
 }}
 .entry-text {{ font-size: 1.05rem; overflow-wrap: anywhere; }}
+.lang-toggle {{
+  margin-left: auto; display: flex; flex: none;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--paper); overflow: hidden;
+  font-size: 0.85rem;
+}}
+.lang-toggle a {{
+  padding: 0.15rem 0.9em; text-decoration: none; color: var(--orange-deep);
+}}
+.lang-toggle a.active {{ background: var(--orange); color: #fff; font-weight: 700; }}
+.fallback-note {{
+  font-size: 0.75rem; color: #c2a685; margin: -0.3rem 0.2rem 0.5rem;
+}}
 .empty {{
   text-align: center;
   background: var(--paper);
@@ -229,7 +273,10 @@ footer {{ text-align: center; font-size: 0.75rem; color: #c2a685; margin-top: 2r
 <body>
 <div class="wrap">
   <header class="top"><span class="cube" aria-hidden="true"></span>
-    <h1>オレンジプチのにっき</h1></header>
+    <h1>{title}</h1>
+    <nav class="lang-toggle" aria-label="Language">
+      <a href="/"{ja_active}>にっき</a><a href="/?lang=en"{en_active}>Diary</a>
+    </nav></header>
   <main id="content">
 {desires}
 {entries}
@@ -238,7 +285,7 @@ footer {{ text-align: center; font-size: 0.75rem; color: #c2a685; margin-top: 2r
 </div>
 <script>
 setInterval(function () {{
-  fetch(location.pathname).then(function (r) {{ return r.text(); }}).then(function (t) {{
+  fetch(location.pathname + location.search).then(function (r) {{ return r.text(); }}).then(function (t) {{
     var doc = new DOMParser().parseFromString(t, "text/html");
     var next = doc.getElementById("content");
     var cur = document.getElementById("content");
@@ -255,11 +302,18 @@ setInterval(function () {{
 
 def render_page(days: list[tuple[str, list[tuple[str | None, str]]]],
                 desires: dict[str, float] | None,
-                now: datetime | None = None) -> str:
+                now: datetime | None = None,
+                lang: str = "ja",
+                fallback_dates: set[str] | frozenset[str] = frozenset()) -> str:
     now = now or datetime.now()
+    en = lang == "en"
     return PAGE_TEMPLATE.format(
-        desires=render_desires(desires),
-        entries=render_entries(days),
+        lang="en" if en else "ja",
+        title="Orange Petit's Diary" if en else "オレンジプチのにっき",
+        ja_active="" if en else ' class="active"',
+        en_active=' class="active"' if en else "",
+        desires=render_desires(desires, lang),
+        entries=render_entries(days, lang, fallback_dates),
         updated=now.strftime("%H:%M"))
 
 
@@ -268,12 +322,21 @@ def render_page(days: list[tuple[str, list[tuple[str | None, str]]]],
 def make_handler(data_dir: Path):
     class DiaryHandler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 (http.serverの規約)
-            if self.path.split("?")[0] not in ("/", "/index.html"):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path not in ("/", "/index.html"):
                 self.send_response(404)
                 self.end_headers()
                 return
-            body = render_page(load_diary(data_dir / "diary"),
-                               load_desires(data_dir)).encode("utf-8")
+            query = urllib.parse.parse_qs(parsed.query)
+            lang = "en" if query.get("lang", [""])[0] == "en" else "ja"
+            ja_days = load_diary(data_dir / "diary")
+            if lang == "en":
+                days, fallback = merge_days_en(load_diary(data_dir / "diary_en"),
+                                               ja_days)
+            else:
+                days, fallback = ja_days, frozenset()
+            body = render_page(days, load_desires(data_dir), lang=lang,
+                               fallback_dates=fallback).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

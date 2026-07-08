@@ -1,7 +1,8 @@
 """diary_web/server.py の純ロジックテスト(サーバー起動なし、stdlib+pytestのみ)。"""
 from pathlib import Path
 
-from server import (load_desires, load_diary, parse_diary_text, render_page)
+from server import (load_desires, load_diary, merge_days_en, parse_diary_text,
+                    render_page)
 
 
 SAMPLE = "- 09:12 おはよう。今日はいい天気だ。\n- 21:03 眠くなってきた。\n"
@@ -58,3 +59,56 @@ def test_render_page_escapes_script():
 def test_render_page_empty_state():
     page = render_page([], None)
     assert "まだ日記がありません" in page
+
+
+# --- 英語版(?lang=en) ---
+
+SAMPLE_EN = "- 09:12 Good morning. Lovely weather today.\n"
+
+
+def test_render_page_en_dates_title_and_toggle():
+    days = [("2026-07-09", parse_diary_text(SAMPLE_EN))]
+    page = render_page(days, {"好奇心": 50.4}, lang="en")
+    assert "Orange Petit's Diary" in page
+    assert "July 9, 2026 (Thu)" in page
+    assert "Lovely weather today." in page
+    assert "How I feel now" in page
+    assert '<html lang="en">' in page
+    # 両言語へのトグルリンクがあり、ENがアクティブ
+    assert 'href="/?lang=en" class="active">Diary' in page
+    assert 'href="/">にっき' in page
+
+
+def test_render_page_ja_has_toggle_too():
+    page = render_page([], None)
+    assert 'href="/?lang=en"' in page
+    assert 'href="/" class="active">にっき' in page
+    assert '<html lang="ja">' in page
+
+
+def test_render_page_en_empty_state():
+    page = render_page([], None, lang="en")
+    assert "No diary entries yet" in page
+
+
+def test_merge_days_en_prefers_en_and_falls_back_to_ja():
+    en_days = [("2026-07-09", [("09:12", "Good morning.")])]
+    ja_days = [("2026-07-09", [("09:12", "おはよう。")]),
+               ("2026-07-08", [("10:00", "きのうのこと。")])]
+    merged, fallback = merge_days_en(en_days, ja_days)
+    assert [d for d, _ in merged] == ["2026-07-09", "2026-07-08"]
+    assert merged[0][1] == [("09:12", "Good morning.")]  # ENがある日はEN
+    assert merged[1][1] == [("10:00", "きのうのこと。")]  # ない日はJAで代替
+    assert fallback == {"2026-07-08"}
+
+
+def test_render_page_en_fallback_note_only_on_fallback_days():
+    en_days = [("2026-07-09", [("09:12", "Good morning.")])]
+    ja_days = [("2026-07-08", [("10:00", "きのうのこと。")])]
+    merged, fallback = merge_days_en(en_days, ja_days)
+    page = render_page(merged, None, lang="en", fallback_dates=fallback)
+    assert "きのうのこと。" in page
+    assert page.count("Japanese only for this day") == 1
+    # 注記はfallback日(7/8)のセクションに出て、EN日(7/9)には出ない
+    assert page.index("July 9, 2026") < page.index("Japanese only for this day")
+    assert page.index("July 8, 2026") < page.index("Japanese only for this day")
