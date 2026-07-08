@@ -191,7 +191,8 @@ class Watchdog:
             return self.engine.healthy()
         topics = ros2_list("topic") if nodes else []
         if topics is None:
-            topics = []
+            log("ros2 topic list が失敗したためこの回はスキップ(警報しない)")
+            return self.engine.healthy()
         events = self.engine.evaluate(nodes, topics, self.expect_flag.exists(),
                                       datetime.now())
         for ev in events:
