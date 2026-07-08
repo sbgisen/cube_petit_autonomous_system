@@ -42,5 +42,37 @@
       "好奇心": 30,
       "眠い": -5
     }
+  },
+  "sensor_effects": {
+    "_comment": "sensors.json(センサーブリッジ)→欲求への影響。値は欲求に加算(正=高まる。action_effectsとは逆向き)。per_hourは条件成立中の1時間あたり、per_eventはカウンタ増加1あたり",
+    "stale_after_minutes": 10,
+    "max_elapsed_hours": 2,
+    "rules": [
+      {
+        "when": {"key": "person_present", "op": "==", "value": false},
+        "per_hour": {"かまってほしい": 4},
+        "description": "人がいない時間が長いほどかまってほしくなる"
+      },
+      {
+        "when": {"key": "person_present", "op": "==", "value": true},
+        "per_hour": {"かまってほしい": -6, "おしゃべりしたい": 4},
+        "description": "人がいるとかまわれて落ち着き、話したくなる"
+      },
+      {
+        "when": {"key": "hotword_count_today", "op": "increased"},
+        "per_event": {"おしゃべりしたい": 8, "かまってほしい": -5},
+        "description": "名前を呼ばれるたびに話したくなる(呼ばれた=かまわれた)"
+      },
+      {
+        "when": {"key": "battery_percent", "op": "<", "value": 20},
+        "per_hour": {"眠い": 15},
+        "description": "バッテリーが少ないと眠くなる(充電をねだる下地)"
+      },
+      {
+        "when": {"key": "moved_distance_today", "op": "increased"},
+        "per_event": {"眠い": 1.0, "好奇心": -2.0},
+        "description": "動いた距離(m)ぶん少し疲れて、好奇心が満たされる"
+      }
+    ]
   }
 }

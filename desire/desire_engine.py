@@ -6,11 +6,17 @@
 状態は desires.json に保存し、読み込み時に経過時間ぶんをまとめて反映する
 (lazy decay: 常駐デーモンは不要)。
 
+センサー連動(Phase 1): sensor_bridge が書く sensors.json を読み込み時に消費し、
+configの sensor_effects ルールに従って欲求へ反映する(これもlazy)。
+sensor_effects の値は欲求に**加算**(正=高まる)。action_effects(正=満たす=下がる)
+とは向きが逆なので注意。
+
 CLI:
   desire_engine.py show                   現在の欲求をJSONで表示(状態も更新保存)
   desire_engine.py tick                   showと同じ(cron等での明示更新用)
   desire_engine.py satisfy <name> <amt>   欲求を amt ぶん満たす(負なら高める)
   desire_engine.py on-action <action>     行動に紐づく効果(action_effects)を適用
+  desire_engine.py apply-sensors          sensors.jsonのセンサー影響を明示的に適用
 """
 from __future__ import annotations
 
@@ -27,6 +33,69 @@ MAX_ELAPSED = timedelta(days=7)  # これ以上古い状態は7日ぶんとし�
 
 def clamp(v: float) -> float:
     return max(0.0, min(100.0, v))
+
+
+def _cmp(cur, op: str, ref) -> bool:
+    """sensor_effects ルールの比較(型が合わなければFalse)。"""
+    try:
+        if op == "==":
+            return cur == ref
+        if op == "!=":
+            return cur != ref
+        if op == "<":
+            return cur < ref
+        if op == "<=":
+            return cur <= ref
+        if op == ">":
+            return cur > ref
+        if op == ">=":
+            return cur >= ref
+    except TypeError:
+        return False
+    return False
+
+
+def compute_sensor_deltas(
+    rules: list[dict],
+    snapshot: dict,
+    last_values: dict,
+    elapsed_h: float,
+) -> tuple[dict[str, float], dict]:
+    """センサースナップショットにルールを適用した欲求増分を計算する(純関数)。
+
+    増分は欲求に**加算**される(正=欲求が高まる。action_effectsとは逆向き)。
+    ルールの形:
+      per_hour:  {"when": {"key","op","value"}, "per_hour": {欲求: 増分/時}}
+                 条件成立中、elapsed_h 時間ぶん適用
+      per_event: {"when": {"key","op": "increased"}, "per_event": {欲求: 増分/1}}
+                 カウンタ(前回値はlast_values)の増加ぶん × 増分。初回は基準値の記録のみ。
+                 前回より減っていたら日付リセットとみなし現在値を増加ぶんとして扱う
+    返り値: (欲求ごとの増分, 更新後のlast_values)
+    """
+    deltas: dict[str, float] = {}
+    new_last = dict(last_values)
+    for rule in rules:
+        when = rule.get("when", {})
+        key = when.get("key")
+        cur = snapshot.get(key)
+        if when.get("op") == "increased":
+            if not isinstance(cur, (int, float)) or isinstance(cur, bool):
+                continue
+            prev = last_values.get(key)
+            new_last[key] = cur
+            if not isinstance(prev, (int, float)) or isinstance(prev, bool):
+                continue  # 初回は基準値を記録するだけ
+            n = cur - prev if cur >= prev else cur
+            if n <= 0:
+                continue
+            for name, amt in rule.get("per_event", {}).items():
+                deltas[name] = deltas.get(name, 0.0) + float(amt) * n
+        else:
+            if cur is None or not _cmp(cur, when.get("op", "=="), when.get("value")):
+                continue
+            for name, amt in rule.get("per_hour", {}).items():
+                deltas[name] = deltas.get(name, 0.0) + float(amt) * elapsed_h
+    return deltas, new_last
 
 
 def night_hours_between(t0: datetime, t1: datetime, start: int, end: int) -> float:
@@ -57,6 +126,8 @@ class DesireEngine:
         if not self.config_path.exists():
             shutil.copy(DEFAULT_CONFIG, self.config_path)
         self.config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        # センサー適用のメタ情報(desires.jsonの"sensors"キー。load()で読み込む)
+        self._sensors_meta: dict | None = None
 
     # --- 状態の読み書き ---
 
@@ -70,8 +141,10 @@ class DesireEngine:
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             values = {k: float(v) for k, v in state["values"].items()}
             updated_at = datetime.fromisoformat(state["updated_at"])
+            self._sensors_meta = state.get("sensors")
         except (OSError, ValueError, KeyError, TypeError):
             # ファイルなし・壊れている → 初期値から開始
+            self._sensors_meta = None
             return self._initial_values()
 
         if now <= updated_at:
@@ -95,15 +168,60 @@ class DesireEngine:
         now = now or datetime.now()
         state = {"values": {k: round(v, 3) for k, v in values.items()},
                  "updated_at": now.isoformat(timespec="seconds")}
+        if self._sensors_meta:
+            state["sensors"] = self._sensors_meta
         self.state_path.write_text(
             json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # --- 操作 ---
 
     def show(self, now: datetime | None = None) -> dict[str, float]:
-        """現在値を計算して保存し、返す。"""
+        """現在値を計算して保存し、返す(sensor_effects設定があればセンサー影響も反映)。"""
+        now = now or datetime.now()
+        if self.config.get("sensor_effects", {}).get("rules"):
+            return self.apply_sensors(now)
+        values = self.load(now)
+        self.save(values, now)
+        return values
+
+    def apply_sensors(self, now: datetime | None = None) -> dict[str, float]:
+        """sensors.json(センサーブリッジの出力)を読み、sensor_effectsを欲求に反映して保存する。
+
+        sensors.json が無い・壊れている・古い(stale_after_minutesより古い=ブリッジ停止中)
+        場合はセンサー反映をスキップし、通常のshowと同じ動作になる。
+        """
         now = now or datetime.now()
         values = self.load(now)
+        cfg = self.config.get("sensor_effects", {})
+        rules = cfg.get("rules", [])
+        snapshot = None
+        snap_ts = None
+        try:
+            snapshot = json.loads((self.data_dir / "sensors.json").read_text(encoding="utf-8"))
+            snap_ts = datetime.fromisoformat(snapshot["timestamp"])
+        except (OSError, ValueError, KeyError, TypeError):
+            snapshot = None
+        if rules and snapshot is not None:
+            stale_s = float(cfg.get("stale_after_minutes", 10)) * 60.0
+            if 0 <= (now - snap_ts).total_seconds() <= stale_s:
+                meta = self._sensors_meta or {}
+                last_values = meta.get("last_values", {})
+                if not isinstance(last_values, dict):
+                    last_values = {}
+                elapsed_h = 0.0  # 初回適用は基準値の記録のみ
+                try:
+                    applied_at = datetime.fromisoformat(meta["applied_at"])
+                    if now > applied_at:
+                        elapsed_h = min((now - applied_at).total_seconds() / 3600.0,
+                                        float(cfg.get("max_elapsed_hours", 2)))
+                except (KeyError, ValueError, TypeError):
+                    pass
+                deltas, new_last = compute_sensor_deltas(rules, snapshot, last_values, elapsed_h)
+                for name, d in deltas.items():
+                    if name in values:
+                        values[name] = clamp(values[name] + d)
+                self._sensors_meta = {"applied_at": now.isoformat(timespec="seconds"),
+                                      "last_values": new_last}
         self.save(values, now)
         return values
 
@@ -149,6 +267,9 @@ def main(argv: list[str]) -> int:
         print(json.dumps({k: round(v) for k, v in values.items()}, ensure_ascii=False))
     elif cmd == "on-action" and len(argv) == 2:
         values = engine.on_action(argv[1])
+        print(json.dumps({k: round(v) for k, v in values.items()}, ensure_ascii=False))
+    elif cmd == "apply-sensors":
+        values = engine.apply_sensors()
         print(json.dumps({k: round(v) for k, v in values.items()}, ensure_ascii=False))
     else:
         print(__doc__, file=sys.stderr)

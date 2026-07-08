@@ -26,6 +26,7 @@ Nav2 / web_interface API)に委譲する。
 |---|---|
 | `autonomous_tick.sh` | cronから呼ばれる本体。プロンプトを組み立てて `claude -p` を実行 |
 | `desire/desire_engine.py` | 欲求エンジン(標準ライブラリのみ)。時間経過drift+lazy decay |
+| `sensor_bridge/sensor_bridge_node.py` | センサーブリッジ(Phase 1)。ROSトピック→sensors.json+イベント起動 |
 | `ros_mcp/server.py` | ロボット制御MCPサーバー(閉じた行動メニュー) |
 | `config/desire_config.json` | 欲求定義のデフォルト(初回起動時にデータディレクトリへコピー) |
 | `diary_web/server.py` | 日記閲覧Webページ「オレンジプチのにっき」(標準ライブラリのみ) |
@@ -42,6 +43,8 @@ settings.json        ← アクティブ時間帯(デフォルト 09:00-21:00)
 SOUL.md              ← 性格(exampleからコピーされる。自由に編集してよい)
 desire_config.json   ← 欲求定義(リポジトリのデフォルトからコピーされる)
 desires.json         ← 欲求の現在値(エンジンが管理)
+sensors.json         ← センサースナップショット(センサーブリッジが30秒毎に書く)
+events.log           ← 顕著なイベントの記録(人が来た・呼ばれた・バッテリー低下)
 diary/YYYY-MM-DD.md  ← 日記(オレンジプチの記憶)
 logs/YYYY-MM-DD.log  ← tickの実行ログ
 ```
@@ -83,7 +86,74 @@ rm    ~/petit_claude/orange_petit/autonomous_on   # 無効化(即時。次のtic
 python3 desire/desire_engine.py show               # 現在値
 python3 desire/desire_engine.py satisfy 好奇心 30   # 手で満たす
 python3 desire/desire_engine.py on-action say      # 行動効果を適用
+python3 desire/desire_engine.py apply-sensors      # センサー影響を明示的に適用
 ```
+
+## Phase 1: センサーブリッジ(sensor_bridge)
+
+ロボットのセンサーを欲求エンジンにつなぐ小さなrclpyノード。購読するのは:
+
+| 信号 | トピック | 型 |
+|---|---|---|
+| 人検知(脚) | `/object_detection/laser/pair_of_legs_position` | people_msgs/PositionMeasurementArray |
+| ホットワード | `/{ns}/detect` | std_msgs/Empty |
+| 声(VAD) | `/{ns}/vad` | std_msgs/Bool |
+| オドメトリ | `/{ns}/diff_drive_controller/odom` | nav_msgs/Odometry |
+| バッテリー | `/{ns}/battery_state` | sensor_msgs/BatteryState |
+
+(`{ns}` は環境変数 `PETIT_ROBOT_NS`、既定 `cube_petit_orange`)
+
+購読はすべてbest-effort — トピックが無くても落ちず、起動10秒後に
+どの信号が生きているかをログに報告する。
+
+**やること**は2つ:
+
+1. **スナップショット**: 30秒ごとに `~/petit_claude/orange_petit/sensors.json` に
+   ローリング状態を書く(person_present / person_last_seen / voice_activity_recent /
+   hotword_count_today / moved_distance_today / battery_percent)。
+   欲求エンジンは読み込み時にこれを消費し、configの `sensor_effects` ルールで
+   欲求へ反映する(lazy。ブリッジが止まって古くなったスナップショットは無視)。
+   例: 人がいない時間が長いほど「かまってほしい」↑、名前を呼ばれると
+   「おしゃべりしたい」↑、バッテリー20%未満で「眠い」↑。しきい値・量は
+   `desire_config.json` の `sensor_effects` で調整できる
+   (**注**: sensor_effectsの値は欲求に加算=正で高まる。action_effectsとは逆向き)
+2. **イベント起動**: 顕著な変化(30分以上の不在からの人の出現・ホットワード・
+   バッテリー20%割れ)で `events.log` に1行残し、`autonomous_tick.sh` を即時起動する
+   (「人が来たら気づいて起きる」)。クールダウン10分。`autonomous_on` フラグが
+   無いときはtickを起動しない(記録だけ残す)
+
+起動方法(colconパッケージではないので直接実行):
+
+```bash
+source ~/ros/install/setup.bash
+python3 sensor_bridge/sensor_bridge_node.py
+```
+
+常駐させる例(どちらもありさんが手で入れる):
+
+```bash
+# 手軽に
+source ~/ros/install/setup.bash && nohup python3 sensor_bridge/sensor_bridge_node.py >/dev/null 2>&1 &
+```
+
+```ini
+# ~/.config/systemd/user/petit-sensor-bridge.service
+[Unit]
+Description=Orange Petit sensor bridge
+
+[Service]
+ExecStart=/bin/bash -lc 'source %h/ros/install/setup.bash && exec python3 %h/work/worktrees/cube_petit_autonomous_system/sensor_bridge/sensor_bridge_node.py'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+(`systemctl --user enable --now petit-sensor-bridge` で有効化)
+
+既存デプロイでの有効化と、tickへの `--event` パススルーは
+`sensor_bridge/INTEGRATION_NOTES.md` を参照。
 
 テスト:
 
@@ -181,7 +251,8 @@ WantedBy=default.target
 
 ## Phase 1 以降(予定)
 
-- desire-systemへのセンサー入力(人検知・バッテリー→sensor_effects)
-- 長期記憶(memory-mcp相当)・イベント起動(人検知で起きる)
+- ~~desire-systemへのセンサー入力(人検知・バッテリー→sensor_effects)~~ → sensor_bridge で実装済み
+- ~~イベント起動(人検知で起きる)~~ → sensor_bridge で実装済み(tickの`--event`パススルーは未配線)
+- 長期記憶(memory-mcp相当)
 - animaとの役割整理(反射層専任化)
 - 詳細: orange_petit_claude/plans/autonomous_petit_plan.md
