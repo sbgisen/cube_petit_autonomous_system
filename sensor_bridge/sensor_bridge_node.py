@@ -156,18 +156,17 @@ class SensorBridgeNode(Node):
         self._write_snapshot()  # イベント時は即時スナップショットも更新
 
     def _fire_tick(self, desc: str) -> None:
-        """autonomous_tick.sh を即時起動する(fire and forget)。
+        """autonomous_tick.sh を --event "<desc>" 付きで即時起動する(fire and forget)。
 
-        NOTE: 本来は --event "<desc>" を渡してプロンプトに「きっかけ」を注入したいが、
-        現状のtickは未知の引数で exit 1 するため引数なしで呼ぶ。
-        パススルー対応後にここへ ["--event", desc] を足す(INTEGRATION_NOTES.md参照)。
+        tick側が --event を build_prompt.py に渡し、プロンプトに「きっかけ」として
+        注入される(INTEGRATION_NOTES.md 1章の配線済み)。
         """
         if not TICK_SCRIPT.exists():
             self.get_logger().warning(f"tickスクリプトが無い: {TICK_SCRIPT}")
             return
         try:
             subprocess.Popen(
-                [str(TICK_SCRIPT)],
+                [str(TICK_SCRIPT), "--event", desc],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,

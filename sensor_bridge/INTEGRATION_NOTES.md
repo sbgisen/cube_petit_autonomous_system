@@ -4,6 +4,9 @@
 `ros_mcp/*` と `autonomous_tick.sh` に**一切手を入れていない**。
 両方がmainに入ったあと、以下を配線してほしい。
 
+> **状態(2026-07-09)**: 1章(--eventパススルー)と2章(データディレクトリのconfigへの
+> sensor_effectsマージ)は配線済み。残りは4章(ros_mcpのget_state差し替え)のみで、これは任意。
+
 ## 1. autonomous_tick.sh に `--event` パススルーが必要
 
 現状のtickは未知の引数で `exit 1` する(`*) echo "Unknown option: $1" >&2; exit 1`)。

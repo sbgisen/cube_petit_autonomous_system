@@ -5,10 +5,13 @@ SOUL.md + いまの欲求 + 最近の日記 + ハードルール を1つのプ�
 claude -p(autonomous_tick.sh)と runner/openai_runner.py の両方がここを使う
 ことで、どの頭脳でも同じ人格・同じルールになる(personality parity)。
 
-CLI: python3 runner/build_prompt.py   → プロンプトを標準出力に表示
+CLI: python3 runner/build_prompt.py [--event "<desc>"]   → プロンプトを標準出力に表示
+     --event はセンサーブリッジ等からの「きっかけ」。指定時は欲求セクションの
+     直後に「## きっかけ」として注入する(なければ従来と同一のプロンプト)。
 """
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import sys
@@ -68,19 +71,30 @@ def _read_diary_digest(data_dir: Path, now: datetime) -> str:
     return "\n".join(parts)
 
 
-def build_prompt(data_dir: Path | None = None, now: datetime | None = None) -> str:
+def build_prompt(
+    data_dir: Path | None = None,
+    now: datetime | None = None,
+    event: str | None = None,
+) -> str:
     data_dir = Path(data_dir) if data_dir else default_data_dir()
     now = now or datetime.now()
     soul = _read_soul(data_dir)
     desires = _read_desires(data_dir)
     diary = _read_diary_digest(data_dir, now)
+    # きっかけ(センサーイベント等)。あれば欲求セクションの直後に注入する
+    event_section = ""
+    if event:
+        event_section = f"""
+## きっかけ
+きっかけ: {event}(いま起きたこと。これに反応してよい)
+"""
     return f"""自律行動の時間(オレンジプチとして行動する)
 
 {soul}
 
 ## いまの欲求(0-100。高いほど強い気持ち)
 {desires}
-
+{event_section}
 ## 最近の日記(自分の記憶)
 {diary}
 
@@ -88,4 +102,8 @@ def build_prompt(data_dir: Path | None = None, now: datetime | None = None) -> s
 
 
 if __name__ == "__main__":
-    print(build_prompt())
+    parser = argparse.ArgumentParser(description="tick用プロンプトの組み立て")
+    parser.add_argument("--event", default=None,
+                        help="きっかけ(センサーイベント等の説明)。プロンプトに注入する")
+    args = parser.parse_args()
+    print(build_prompt(event=args.event))
