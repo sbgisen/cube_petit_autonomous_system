@@ -62,6 +62,38 @@ def test_hard_rules_are_backend_neutral():
         assert kw in HARD_RULES
 
 
+def test_event_injects_kikkake_between_desires_and_diary(tmp_path):
+    prompt = build(_make_data_dir(tmp_path), NOW, event="ありさんが来た")
+    assert "## きっかけ\nきっかけ: ありさんが来た(いま起きたこと。これに反応してよい)" in prompt
+    # 位置: 欲求セクションの直後・日記セクションの前
+    assert (prompt.index("## いまの欲求")
+            < prompt.index("## きっかけ")
+            < prompt.index("## 最近の日記"))
+
+
+def test_no_event_keeps_prompt_identical(tmp_path):
+    data_dir = _make_data_dir(tmp_path)
+    assert build(data_dir, NOW, event=None) == build(data_dir, NOW)
+    assert "きっかけ" not in build(data_dir, NOW)
+
+
+def test_cli_event_flag(tmp_path):
+    """CLI経由(tickが使う形)でも --event が注入されること。"""
+    import os
+    import subprocess
+    import sys as _sys
+    data_dir = tmp_path / "orange_petit"
+    data_dir.mkdir()
+    (data_dir / "SOUL.md").write_text("テスト魂", encoding="utf-8")
+    env = dict(os.environ, PETIT_DATA_DIR=str(tmp_path))
+    out = subprocess.run(
+        [_sys.executable, str(REPO_DIR / "runner" / "build_prompt.py"),
+         "--event", "ホットワード検知"],
+        capture_output=True, text=True, env=env)
+    assert out.returncode == 0
+    assert "きっかけ: ホットワード検知" in out.stdout
+
+
 def test_desire_failure_is_soft(tmp_path, monkeypatch, capsys):
     def boom(_data_dir):
         raise RuntimeError("desire engine down")

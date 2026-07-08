@@ -2,8 +2,9 @@
 # オレンジプチ自律行動tick(cronから20分毎に起動される想定)
 #
 # 使い方:
-#   ./autonomous_tick.sh              通常実行(cron用)
-#   ./autonomous_tick.sh --dry-run    claudeを呼ばずプロンプトを表示(フラグ・時間帯チェックもスキップ)
+#   ./autonomous_tick.sh                  通常実行(cron用)
+#   ./autonomous_tick.sh --dry-run        claudeを呼ばずプロンプトを表示(フラグ・時間帯チェックもスキップ)
+#   ./autonomous_tick.sh --event "<desc>" きっかけ(センサーイベント等)をプロンプトに注入して実行
 #
 # 有効化: touch ~/petit_claude/orange_petit/autonomous_on
 # 無効化: rm    ~/petit_claude/orange_petit/autonomous_on
@@ -23,9 +24,11 @@ DATA_DIR="${PETIT_DATA_DIR:-$HOME/petit_claude}/orange_petit"
 
 # --- 引数 ---
 DRY_RUN=false
+EVENT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=true; shift ;;
+    --event) EVENT="${2:-}"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -78,8 +81,8 @@ if [ "$DRY_RUN" = false ]; then
 fi
 
 # --- プロンプト組み立て(バックエンド共通: runner/build_prompt.py) ---
-# SOUL.md + 欲求 + 日記ダイジェスト + ハードルール。どの頭脳でも同じ人格。
-PROMPT=$(python3 "$REPO_DIR/runner/build_prompt.py" 2>>"$LOG_FILE")
+# SOUL.md + 欲求 + (きっかけ) + 日記ダイジェスト + ハードルール。どの頭脳でも同じ人格。
+PROMPT=$(python3 "$REPO_DIR/runner/build_prompt.py" ${EVENT:+--event "$EVENT"} 2>>"$LOG_FILE")
 if [ -z "$PROMPT" ]; then
   log "プロンプト組み立てに失敗(build_prompt.py)"
   exit 1
