@@ -1,0 +1,46 @@
+{
+  "night_hours": {
+    "start": 21,
+    "end": 7
+  },
+  "desires": {
+    "好奇心": {
+      "label_en": "curiosity",
+      "initial": 50,
+      "drift_per_hour": 4,
+      "night_drift_per_hour": -2,
+      "description": "新しい場所や物を見たい気持ち。時間が経つと高まる"
+    },
+    "かまってほしい": {
+      "label_en": "attention",
+      "initial": 40,
+      "drift_per_hour": 5,
+      "night_drift_per_hour": -3,
+      "description": "ありさんや人にかまってほしい気持ち"
+    },
+    "おしゃべりしたい": {
+      "label_en": "chat",
+      "initial": 40,
+      "drift_per_hour": 6,
+      "night_drift_per_hour": -4,
+      "description": "何かしゃべりたい気持ち"
+    },
+    "眠い": {
+      "label_en": "sleepiness",
+      "initial": 10,
+      "drift_per_hour": -3,
+      "night_drift_per_hour": 15,
+      "description": "眠気。夜に高まり、昼に下がる"
+    }
+  },
+  "action_effects": {
+    "say": {
+      "おしゃべりしたい": 30,
+      "かまってほしい": 15
+    },
+    "move_to": {
+      "好奇心": 30,
+      "眠い": -5
+    }
+  }
+}

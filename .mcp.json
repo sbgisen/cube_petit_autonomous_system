@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ros": {
+      "command": ".venv/bin/python",
+      "args": ["ros_mcp/server.py"]
+    }
+  }
+}
