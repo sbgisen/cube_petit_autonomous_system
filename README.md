@@ -27,6 +27,7 @@ Nav2 / web_interface API)に委譲する。
 | `autonomous_tick.sh` | cronから呼ばれる本体。プロンプトを組み立ててバックエンド(`claude -p` またはローカルLLM)を実行 |
 | `desire/desire_engine.py` | 欲求エンジン(標準ライブラリのみ)。時間経過drift+lazy decay |
 | `sensor_bridge/sensor_bridge_node.py` | センサーブリッジ(Phase 1)。ROSトピック→sensors.json+イベント起動 |
+| `watchdog/watchdog.py` | 起動・生存監視。期待するノード/トピックが上がらなければ通知+日記(rclpy不要) |
 | `ros_mcp/tools_impl.py` | 行動メニューの実装本体(MCP非依存の素のPython関数+OpenAI互換ツールスキーマ) |
 | `ros_mcp/server.py` | ロボット制御MCPサーバー(Claude用の薄いラッパー。実装はtools_impl) |
 | `runner/build_prompt.py` | プロンプト組み立て(SOUL+欲求+日記+ハードルール)。**バックエンド共通** |
@@ -48,6 +49,9 @@ desire_config.json   ← 欲求定義(リポジトリのデフォルトからコ
 desires.json         ← 欲求の現在値(エンジンが管理)
 sensors.json         ← センサースナップショット(センサーブリッジが30秒毎に書く)
 events.log           ← 顕著なイベントの記録(人が来た・呼ばれた・バッテリー低下)
+expect_running       ← 起動監視の期待フラグ(あればスタック全停止も警報対象)
+watch_config.json    ← 起動監視の定義(リポジトリのwatchdog/watch_config.jsonからコピー)
+watchdog_state.json  ← 起動監視の状態(watchdogが管理)
 diary/YYYY-MM-DD.md  ← 日記(オレンジプチの記憶)
 logs/YYYY-MM-DD.log  ← tickの実行ログ
 ```
@@ -206,6 +210,104 @@ uv run --no-project --with pytest -- python -m pytest test -v
 # ROS環境をsource済みのシェルではPYTHONPATH経由でROSのpytestプラグインが
 # 読み込まれて失敗するので: env -u PYTHONPATH uv run --no-project --with pytest -- python -m pytest test -v
 ```
+
+## 起動・生存監視(watchdog)
+
+「ROSのログを見て、起動しなかったら通知する」(ありさん依頼)。期待するノード/
+トピックが上がってこないとき(例: RealSenseとAIカメラのUSB帯域の取り合いで
+カメラの起動が失敗する)、Slack等に通知してオレンジプチの日記にも一言残す。
+
+rclpy不要: `ros2 node list` / `ros2 topic list` をタイムアウトつきsubprocessで
+定期実行するだけ(既定60秒毎)。ロジックは `watchdog/watch_core.py`(純ロジック・
+テスト済み)、`watchdog/watchdog.py` は配線のみ。
+
+### 監視グループと状態機械
+
+`watchdog/watch_config.json`(初回起動時にデータディレクトリへコピー。以後は
+そちらを編集)にグループを定義する。デフォルトは実機のlaunch構成から:
+カメラ(RealSense)・LiDAR・台車(制御)・おしゃべり(TTS)・聞き取り(マイク)、
+それとナビゲーション(常時起動ではないので `enabled: false`)。
+
+- 名前の `{ns}` は `PETIT_ROBOT_NS`(既定 `cube_petit_orange`)に置換。
+  `/`始まりは完全一致、それ以外は部分一致(LAUNCH_NODE_MARKERS方式)
+- **grace_sec**: 不在を観測してもこの秒数は様子を見る(起動直後の順番待ちを
+  誤検知しない)。超えたら**新規の失敗として1回だけ**通知+日記。復帰したら
+  「✅ …が復帰しました」を通知(状態遷移でのみ発火。毎分スパムしない)
+- **restart_command**(任意): 失敗時にシェルで1回だけ実行し結果を通知
+  (クールダウン10分)。デフォルトはすべて `null`(勝手に再起動しない)
+- 状態は `watchdog_state.json` に永続化されるので、常駐でなくcronから
+  `--once` を繰り返す運用でもgrace・重複抑止が機能する
+
+### 「システムオフ」との区別(expect_running)
+
+`ros2 node list` が空(スタック丸ごと停止)は「意図的に落としている」とみなし、
+**警報しない**。ロボットが起動しているべき時間は所有者(または将来のbringup
+フック)がフラグを立てる:
+
+```bash
+touch ~/petit_claude/orange_petit/expect_running   # 起動しているはず(全停止も警報)
+rm    ~/petit_claude/orange_petit/expect_running   # 落としている(全停止は警報しない)
+```
+
+フラグがあるのにノードが1つも無ければ「スタック丸ごと起動失敗」として
+**1件だけ**通知する(グループごとの警報スパムはしない)。一部のノードだけ
+生きている場合はフラグに関係なくグループ監視が働く(ロボットは起動している
+はずなので)。
+
+### 通知先の設定(notify_command)
+
+データディレクトリの `settings.json` に通知コマンドを書く(未設定ならログのみ。
+特定マシンのパスはリポジトリに埋め込まない):
+
+```json
+{
+  "active_hours": {"start": "09:00", "end": "21:00"},
+  "notify_command": "/path/to/slack-notify"
+}
+```
+
+失敗時に `<notify_command> "⚠️ カメラ(RealSense) が起動していません(ノード 0/1、…)"`
+のように1引数で呼ばれる。
+
+### 実行
+
+```bash
+source ~/ros/install/setup.bash   # ROS_DOMAIN_ID・RMWをロボットと揃える(重要)
+python3 watchdog/watchdog.py --once   # 1回チェックして状態表示(終了コード 0=健全)
+python3 watchdog/watchdog.py          # 60秒毎のループ(常駐)
+```
+
+常駐させる例(どちらもありさんが手で入れる):
+
+```bash
+# 手軽に
+source ~/ros/install/setup.bash && nohup python3 watchdog/watchdog.py >> ~/petit_claude/orange_petit/logs/watchdog.log 2>&1 &
+```
+
+```ini
+# ~/.config/systemd/user/petit-watchdog.service
+[Unit]
+Description=Orange Petit node watchdog
+
+[Service]
+ExecStart=/bin/bash -lc 'source %h/ros/install/setup.bash && exec python3 %h/work/worktrees/cube_petit_autonomous_system/watchdog/watchdog.py'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+(`systemctl --user enable --now petit-watchdog` で有効化)
+
+将来bringupの自動起動に足すときはこの1行(フラグ立て+常駐起動):
+
+```bash
+touch ~/petit_claude/orange_petit/expect_running && nohup python3 ~/work/worktrees/cube_petit_autonomous_system/watchdog/watchdog.py >> ~/petit_claude/orange_petit/logs/watchdog.log 2>&1 &
+```
+
+v1は**存在チェックのみ**(ノード・トピックがあるか)。Hz監視(出ているけど
+止まっている)はv2。
 
 ## MCPツール(閉じた行動メニュー)
 
